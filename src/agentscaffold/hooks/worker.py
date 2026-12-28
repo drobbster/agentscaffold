@@ -132,6 +132,33 @@ def _run_scaffold(args: list[str], project_root: Path, log: Path, run: Runner) -
         )
 
 
+def working_tree_matches_index(project_root: Path, config: Any) -> bool:
+    """True when the graph already matches the working tree.
+
+    Uses the incremental no-op probe: content hashes and the governance
+    fingerprint, not elapsed time or editor name. A failed probe is treated as
+    stale so a real edit is never skipped.
+    """
+    try:
+        from agentscaffold.graph.pipeline import _probe_incremental_noop
+        from agentscaffold.paths import resolve_db_path
+
+        db_path = resolve_db_path(config, start=project_root)
+        graph_config = getattr(config, "graph", None)
+        embeddings = bool(getattr(graph_config, "embeddings", False))
+        summary = _probe_incremental_noop(
+            project_root,
+            db_path,
+            graph_config,
+            config,
+            embeddings,
+            time.monotonic(),
+        )
+    except Exception:
+        return False
+    return summary is not None
+
+
 def run_index_worker(
     project_root: Path,
     *,
@@ -141,7 +168,7 @@ def run_index_worker(
 ) -> str:
     """Run (or coalesce into) an incremental index for *project_root*.
 
-    Returns what happened: ``throttled``, ``busy``, or ``indexed``.
+    Returns what happened: ``throttled``, ``busy``, ``indexed``, or ``current``.
     """
     state_dir, config = project_state(project_root)
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -164,20 +191,26 @@ def run_index_worker(
     except FileExistsError:
         return "busy"
 
+    indexed = False
     try:
+        if working_tree_matches_index(project_root, config):
+            return "current"
         while True:
             wait_for_graph_writer(state_dir)
             started = clock()
             _run_scaffold(["index", "--incremental"], project_root, state_dir / INDEX_LOG, run)
+            indexed = True
             last_success.write_text(f"{clock()}\n", encoding="utf-8")
             if _read_float(request) <= started:
+                break
+            if working_tree_matches_index(project_root, config):
                 break
     finally:
         try:
             lock.rmdir()
         except OSError:
             pass
-    return "indexed"
+    return "indexed" if indexed else "current"
 
 
 def run_embed_worker(
