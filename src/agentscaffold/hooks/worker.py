@@ -33,6 +33,9 @@ INDEX_REQUEST = "index.request"
 INDEX_LAST_SUCCESS = "index.last_success"
 INDEX_LOG = "index-hook.log"
 
+#: A previous success older than this is not treated as a paired duplicate.
+DUPLICATE_PROBE_MAX_AGE_SECONDS = 60.0
+
 EMBED_LOCK = "embedding.lock"
 EMBED_LAST_SUCCESS = "embedding.last_success"
 EMBED_LOG = "embedding-hook.log"
@@ -117,12 +120,13 @@ def wait_for_graph_writer(
     return True
 
 
-def _run_scaffold(args: list[str], project_root: Path, log: Path, run: Runner) -> None:
+def _run_scaffold(args: list[str], project_root: Path, log: Path, run: Runner) -> bool:
+    """Run the scaffold CLI. False when the binary is missing or exits non-zero."""
     command = scaffold_command()
     if command is None:
-        return
+        return False
     with log.open("a", encoding="utf-8") as handle:
-        run(
+        completed = run(
             [*command, *args],
             cwd=str(project_root),
             stdin=subprocess.DEVNULL,
@@ -130,6 +134,9 @@ def _run_scaffold(args: list[str], project_root: Path, log: Path, run: Runner) -
             stderr=subprocess.STDOUT,
             check=False,
         )
+    if completed is None:
+        return True
+    return int(getattr(completed, "returncode", 1) or 0) == 0
 
 
 def working_tree_matches_index(project_root: Path, config: Any) -> bool:
@@ -159,6 +166,66 @@ def working_tree_matches_index(project_root: Path, config: Any) -> bool:
     return summary is not None
 
 
+def duplicate_probe_plausible(last_success: Path, *, now: float) -> bool:
+    """True when a previous successful run makes a duplicate notification plausible.
+
+    The first run has no ``index.last_success``, and an old success is a later
+    edit rather than the paired notification of the same edit.
+    """
+    if not last_success.is_file():
+        return False
+    age = now - _read_float(last_success)
+    return 0.0 <= age <= DUPLICATE_PROBE_MAX_AGE_SECONDS
+
+
+def _maybe_skip_duplicate(
+    project_root: Path,
+    config: Any,
+    last_success: Path,
+    request: Path,
+    *,
+    now: float,
+) -> bool:
+    """Skip indexing only for a plausible duplicate whose request stays unchanged."""
+    if not duplicate_probe_plausible(last_success, now=now):
+        return False
+    mark = _read_float(request)
+    if not working_tree_matches_index(project_root, config):
+        return False
+    return _read_float(request) <= mark
+
+
+def _index_while_locked(
+    project_root: Path,
+    config: Any,
+    state_dir: Path,
+    *,
+    run: Runner,
+    clock: Callable[[], float],
+) -> tuple[str, float]:
+    """Index under the held lock. Returns ``(status, handled_through)``."""
+    request = state_dir / INDEX_REQUEST
+    last_success = state_dir / INDEX_LAST_SUCCESS
+    handled = _read_float(request)
+    if _maybe_skip_duplicate(project_root, config, last_success, request, now=clock()):
+        return "current", handled
+
+    indexed = False
+    while True:
+        wait_for_graph_writer(state_dir)
+        started = clock()
+        if not _run_scaffold(["index", "--incremental"], project_root, state_dir / INDEX_LOG, run):
+            return "failed", handled
+        indexed = True
+        last_success.write_text(f"{clock()}\n", encoding="utf-8")
+        handled = started
+        if _read_float(request) <= started:
+            break
+        if _maybe_skip_duplicate(project_root, config, last_success, request, now=clock()):
+            break
+    return ("indexed" if indexed else "current"), handled
+
+
 def run_index_worker(
     project_root: Path,
     *,
@@ -168,7 +235,8 @@ def run_index_worker(
 ) -> str:
     """Run (or coalesce into) an incremental index for *project_root*.
 
-    Returns what happened: ``throttled``, ``busy``, ``indexed``, or ``current``.
+    Returns what happened: ``throttled``, ``busy``, ``indexed``, ``current``,
+    or ``failed``.
     """
     state_dir, config = project_state(project_root)
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -185,32 +253,33 @@ def run_index_worker(
             return "throttled"
 
     request.write_text(f"{now}\n", encoding="utf-8")
-    reap_stale_lock(lock, now=now)
-    try:
-        lock.mkdir()
-    except FileExistsError:
-        return "busy"
 
     indexed = False
-    try:
-        if working_tree_matches_index(project_root, config):
-            return "current"
-        while True:
-            wait_for_graph_writer(state_dir)
-            started = clock()
-            _run_scaffold(["index", "--incremental"], project_root, state_dir / INDEX_LOG, run)
-            indexed = True
-            last_success.write_text(f"{clock()}\n", encoding="utf-8")
-            if _read_float(request) <= started:
-                break
-            if working_tree_matches_index(project_root, config):
-                break
-    finally:
+    status = "current"
+    while True:
+        reap_stale_lock(lock, now=clock())
         try:
-            lock.rmdir()
-        except OSError:
-            pass
-    return "indexed" if indexed else "current"
+            lock.mkdir()
+        except FileExistsError:
+            return "busy" if not indexed else status
+
+        handled = 0.0
+        try:
+            status, handled = _index_while_locked(
+                project_root, config, state_dir, run=run, clock=clock
+            )
+            if status == "indexed":
+                indexed = True
+        finally:
+            try:
+                lock.rmdir()
+            except OSError:
+                pass
+        if status == "failed":
+            return "failed"
+        if _read_float(request) <= handled:
+            break
+    return "indexed" if indexed else status
 
 
 def run_embed_worker(
@@ -247,7 +316,8 @@ def run_embed_worker(
     except FileExistsError:
         return "busy"
     try:
-        _run_scaffold(["index", "--incremental", "--embeddings"], project_root, log, run)
+        if not _run_scaffold(["index", "--incremental", "--embeddings"], project_root, log, run):
+            return "failed"
         last_success.write_text(f"{clock()}\n", encoding="utf-8")
     finally:
         try:

@@ -25,16 +25,18 @@ pytestmark = pytest.mark.smoke
 
 
 def _env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    real_home = Path.home()
+    import shutil
+
+    source_home = Path(os.environ.get("HOME", str(Path.home())))
     home = tmp_path / "home"
     state = tmp_path / "xdg-state"
     scaffold_home = tmp_path / "agentscaffold-home"
     home.mkdir()
     state.mkdir()
     scaffold_home.mkdir()
-    duckdb_home = real_home / ".duckdb"
-    if duckdb_home.exists():
-        (home / ".duckdb").symlink_to(duckdb_home)
+    extensions = source_home / ".duckdb" / "extensions"
+    if extensions.is_dir():
+        shutil.copytree(extensions, home / ".duckdb" / "extensions")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
     monkeypatch.setenv("AGENTSCAFFOLD_HOME", str(scaffold_home))

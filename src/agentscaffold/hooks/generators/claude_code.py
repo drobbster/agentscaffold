@@ -97,7 +97,11 @@ def _rewrite_generated_command(
 ) -> str:
     """Rewrite only recognized exact AgentScaffold commands."""
     exact = _exact_command(command)
-    if exact == SKILLS_REFRESH_COMMAND:
+    if (
+        exact == SKILLS_REFRESH_COMMAND
+        and event == HookEvent.POST_TOOL_USE
+        and matcher == DEFAULT_EDIT_MATCHER
+    ):
         return SKILLS_ADAPTER_COMMAND
     if (
         include_builtins
@@ -185,19 +189,18 @@ def generate_claude_code_hooks(
     return {"hooks": event_buckets}
 
 
-def _payload_uses_skills_adapter(hooks_payload: dict[str, Any]) -> bool:
-    hooks = hooks_payload.get("hooks")
-    if not isinstance(hooks, dict):
-        return False
-    for entries in hooks.values():
-        if not isinstance(entries, list):
+def _rules_need_skills_adapter(config: EnforcementConfig) -> bool:
+    """True when generation rewrote the exact default-matcher skills command."""
+    for rule in config.rules_for_platform("claude-code"):
+        if not rule.command:
             continue
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            for hook in entry.get("hooks") or []:
-                if isinstance(hook, dict) and hook.get("command") == SKILLS_ADAPTER_COMMAND:
-                    return True
+        matcher = rule.matcher if rule.event in _TOOL_EVENTS else ""
+        if (
+            rule.event == HookEvent.POST_TOOL_USE
+            and matcher == DEFAULT_EDIT_MATCHER
+            and _exact_command(rule.command) == SKILLS_REFRESH_COMMAND
+        ):
+            return True
     return False
 
 
@@ -242,7 +245,7 @@ def write_claude_code_hooks(
 
     hooks_payload = generate_claude_code_hooks(config, include_builtins=include_builtins)
 
-    if _payload_uses_skills_adapter(hooks_payload):
+    if _rules_need_skills_adapter(config):
         skills_path = output_dir / SKILLS_ADAPTER_REL_PATH
         skills_path.parent.mkdir(parents=True, exist_ok=True)
         skills_path.write_text(render_skills_hook_script(resolve_scaffold_bin()))

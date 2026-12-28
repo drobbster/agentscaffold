@@ -382,10 +382,11 @@ class _FakeRun:
         self.calls: list[list[str]] = []
         self.on_call = on_call
 
-    def __call__(self, argv: list[str], **kwargs: Any) -> None:
+    def __call__(self, argv: list[str], **kwargs: Any) -> Any:
         self.calls.append(argv)
         if self.on_call is not None:
             self.on_call(len(self.calls))
+        return type("Result", (), {"returncode": 0})()
 
 
 class _Clock:
@@ -505,16 +506,22 @@ def test_hook_command_runs_the_router(cli_runner: Any) -> None:
 
 
 def _isolate_hook_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    real_home = Path.home()
+    """Isolate AgentScaffold state without linking the developer's DuckDB home."""
+    import shutil
+
+    source_home = Path(os.environ.get("HOME", str(Path.home())))
     home = tmp_path / "home"
     state = tmp_path / "xdg-state"
+    scaffold_home = tmp_path / "agentscaffold-home"
     home.mkdir()
     state.mkdir()
-    duckdb_home = real_home / ".duckdb"
-    if duckdb_home.exists():
-        (home / ".duckdb").symlink_to(duckdb_home)
+    scaffold_home.mkdir()
+    extensions = source_home / ".duckdb" / "extensions"
+    if extensions.is_dir():
+        shutil.copytree(extensions, home / ".duckdb" / "extensions")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("AGENTSCAFFOLD_HOME", str(scaffold_home))
     monkeypatch.delenv("SCAFFOLD_HOOK_DISABLE", raising=False)
     return dict(os.environ)
 
@@ -723,6 +730,110 @@ def test_paired_events_during_a_run_launch_one_index_when_tree_unchanged(
     assert "busy" in results
     assert len(_index_launches(launches)) == 1, launches
     assert _symbol_indexed(project, "paired_during_symbol")
+
+
+def test_first_edit_does_not_probe_working_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_scaffold: None
+) -> None:
+    _isolate_hook_env(tmp_path, monkeypatch)
+    root = _project(tmp_path / "alpha")
+    probes: list[Path] = []
+
+    def tracking_probe(project_root: Path, config: Any) -> bool:
+        probes.append(project_root)
+        return False
+
+    monkeypatch.setattr(worker, "working_tree_matches_index", tracking_probe)
+    run = _FakeRun()
+    assert worker.run_index_worker(root, event="cursor-after-edit", run=run) == "indexed"
+    assert probes == []
+    assert len(run.calls) == 1
+
+
+def test_failed_cli_is_not_treated_as_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_scaffold: None
+) -> None:
+    _isolate_hook_env(tmp_path, monkeypatch)
+    root = _project(tmp_path / "alpha")
+
+    class _FailRun(_FakeRun):
+        def __call__(self, argv: list[str], **kwargs: Any) -> Any:
+            super().__call__(argv, **kwargs)
+            return type("Result", (), {"returncode": 1})()
+
+    run = _FailRun()
+    assert worker.run_index_worker(root, event="cursor-after-edit", run=run) == "failed"
+    state, _ = worker.project_state(root)
+    assert not (state / worker.INDEX_LAST_SUCCESS).exists()
+
+
+def test_request_arriving_mid_probe_is_not_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    _isolate_hook_env(tmp_path, monkeypatch)
+    project = _bootstrap_indexed_project(tmp_path / "alpha")
+    target = project / "src" / "main.py"
+    target.write_text("def before_probe_symbol():\n    return 1\n")
+    scaffold_bin = str(Path(sys.executable).parent / "scaffold")
+    monkeypatch.setattr(worker, "scaffold_command", lambda: [scaffold_bin])
+    assert worker.run_index_worker(project, event="cursor-after-edit") == "indexed"
+    assert _symbol_indexed(project, "before_probe_symbol")
+
+    real_probe = worker.working_tree_matches_index
+    entered = threading.Event()
+    release = threading.Event()
+
+    def gated_probe(project_root: Path, config: Any) -> bool:
+        matched = real_probe(project_root, config)
+        entered.set()
+        assert release.wait(timeout=30)
+        return matched
+
+    monkeypatch.setattr(worker, "working_tree_matches_index", gated_probe)
+    state, _ = worker.project_state(project)
+    results: list[str] = []
+
+    def second() -> None:
+        results.append(worker.run_index_worker(project, event="claude-post-tool-use"))
+
+    thread = threading.Thread(target=second)
+    thread.start()
+    assert entered.wait(timeout=30)
+    target.write_text("def mid_probe_symbol():\n    return 2\n")
+    (state / worker.INDEX_REQUEST).write_text(f"{time_now()}\n")
+    release.set()
+    thread.join(timeout=60)
+    assert not thread.is_alive()
+    assert _symbol_indexed(project, "mid_probe_symbol")
+    assert not _symbol_indexed(project, "before_probe_symbol")
+
+
+def test_request_arriving_just_before_unlock_is_reacquired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_hook_env(tmp_path, monkeypatch)
+    project = _bootstrap_indexed_project(tmp_path / "alpha")
+    target = project / "src" / "main.py"
+    target.write_text("def before_unlock_symbol():\n    return 1\n")
+    scaffold_bin = str(Path(sys.executable).parent / "scaffold")
+    monkeypatch.setattr(worker, "scaffold_command", lambda: [scaffold_bin])
+    state, _ = worker.project_state(project)
+    real_rmdir = Path.rmdir
+    bumped = {"done": False}
+
+    def rmdir_with_late_request(self: Path) -> None:
+        if self.name == worker.INDEX_LOCK and not bumped["done"]:
+            bumped["done"] = True
+            target.write_text("def after_unlock_symbol():\n    return 2\n")
+            (state / worker.INDEX_REQUEST).write_text(f"{time_now()}\n")
+        real_rmdir(self)
+
+    monkeypatch.setattr(Path, "rmdir", rmdir_with_late_request)
+    assert worker.run_index_worker(project, event="cursor-after-edit") == "indexed"
+    assert bumped["done"]
+    assert _symbol_indexed(project, "after_unlock_symbol")
 
 
 def time_now() -> float:

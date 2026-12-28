@@ -1044,6 +1044,57 @@ def test_skills_adapter_does_not_change_policy_exit_two(tmp_path: Path) -> None:
     assert _commands(payload, "PreToolUse") == [("Edit|Write", "scaffold validate --pre-edit")]
 
 
+def test_skills_wrap_only_on_default_post_tool_use_matcher() -> None:
+    cfg = EnforcementConfig(
+        freshness_trigger=False,
+        auto_orient=False,
+        rules=[
+            HookRuleConfig(
+                event=HookEvent.PRE_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command=_SKILLS_COMMAND,
+            ),
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher="Edit",
+                command=_SKILLS_COMMAND,
+            ),
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command=_SKILLS_COMMAND,
+            ),
+        ],
+    )
+    payload = generate_claude_code_hooks(cfg, include_builtins=False)
+    assert _commands(payload, "PreToolUse") == [(_DEFAULT_EDIT_MATCHER, _SKILLS_COMMAND)]
+    post = _commands(payload, "PostToolUse")
+    assert ("Edit", _SKILLS_COMMAND) in post
+    assert (_DEFAULT_EDIT_MATCHER, _SKILLS_ADAPTER) in post
+    assert (_DEFAULT_EDIT_MATCHER, _SKILLS_COMMAND) not in post
+
+
+def test_write_does_not_overwrite_custom_script_at_adapter_path(tmp_path: Path) -> None:
+    custom = tmp_path / ".cursor" / "hooks" / "scaffold-skills.sh"
+    custom.parent.mkdir(parents=True)
+    custom.write_text("#!/bin/sh\necho custom-skills\n")
+    cfg = EnforcementConfig(
+        freshness_trigger=False,
+        auto_orient=False,
+        rules=[
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command=_SKILLS_ADAPTER,
+            )
+        ],
+    )
+    write_claude_code_hooks(cfg, tmp_path)
+    assert custom.read_text() == "#!/bin/sh\necho custom-skills\n"
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    assert data["hooks"]["PostToolUse"][0]["hooks"][0]["command"] == _SKILLS_ADAPTER
+
+
 def test_write_preserves_unrelated_settings_keys(tmp_path: Path) -> None:
     settings = tmp_path / ".claude" / "settings.json"
     settings.parent.mkdir(parents=True)
