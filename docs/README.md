@@ -32,6 +32,7 @@ When you run `scaffold init`, AgentScaffold installs the full core planning temp
 | Document | Description |
 |----------|-------------|
 | [Getting Started](getting-started.md) | Installation, init, first plan, knowledge graph, review, execution, NL+MCP switch |
+| [Stability](stability.md) | 1.0 Production/Stable commitment for documented CLI, MCP tools, and configuration |
 | [CLI Reference](cli-reference.md) | Every `scaffold` command, its options, environment variables, troubleshooting |
 | [Multi-Project Workspaces](multi-project.md) | One MCP server across several projects, registration, where the graph lives, `doctor`, `gc` |
 | [User Guide](user-guide.md) | Full session workflow, NL intent routing reference, greenfield onboarding, MCP tools (including session continuity), session tracking |

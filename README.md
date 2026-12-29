@@ -4,6 +4,8 @@
 
 AgentScaffold gives your AI agent two things it lacks by default: a durable knowledge graph that remembers your codebase, plans, contracts, and review findings across every session — and a governance framework that enforces your development workflow before a single line of code is written.
 
+AgentScaffold 1.0 is Production/Stable. Documented CLI commands, MCP tools, and configuration follow the [stability commitment](docs/stability.md). Experimental features and internal Python APIs are outside that commitment.
+
 The efficiency gains (fewer file reads, lower token spend) are downstream of this. When an agent carries real memory and follows real process, it spends less time rebuilding context and more time doing the work.
 
 ## The Two Problems
