@@ -70,7 +70,7 @@ _ALLOW_RESPONSES: dict[str, str] = {
     "cursor-workspace-open": "{}",
     "claude-post-tool-use": "",
     "claude-pre-edit": "",
-    "claude-session-start": "",
+    "claude-session-start": "{}",
     "claude-subagent-start": "",
     "claude-user-prompt": "",
     "git-post-commit": "",
@@ -236,6 +236,24 @@ def read_payload(stream: Any = None) -> dict[str, Any]:
     except ValueError:
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def session_cwd(payload: dict[str, Any]) -> str:
+    """Project directory for a SessionStart payload.
+
+    Claude Code sends ``cwd``. Cursor ``sessionStart`` sends ``workspace_roots``
+    and no ``cwd``. Fall back to ``CURSOR_PROJECT_DIR`` and the process cwd so
+    mixed-editor SessionStart can still resolve a registered project.
+    """
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        return cwd
+    roots = payload.get("workspace_roots")
+    if isinstance(roots, list):
+        for root in roots:
+            if isinstance(root, str) and root:
+                return root
+    return os.environ.get("CURSOR_PROJECT_DIR") or os.getcwd()
 
 
 def edited_path(payload: dict[str, Any]) -> str | None:
@@ -556,19 +574,20 @@ def handle_event(event: str, payload: dict[str, Any], scope: str) -> str:
         return json.dumps({"pluginPaths": paths}) if paths else _ALLOW_RESPONSES[event]
 
     if event in ("claude-session-start", "claude-subagent-start"):
-        cwd = payload.get("cwd")
+        cwd = session_cwd(payload) if event == "claude-session-start" else payload.get("cwd")
         text = compose_claude_context(cwd) if isinstance(cwd, str) and cwd else ""
         if not text:
             return _ALLOW_RESPONSES[event]
         hook_event = "SubagentStart" if event == "claude-subagent-start" else "SessionStart"
-        return json.dumps(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": hook_event,
-                    "additionalContext": text,
-                }
+        payload_out: dict[str, Any] = {
+            "hookSpecificOutput": {
+                "hookEventName": hook_event,
+                "additionalContext": text,
             }
-        )
+        }
+        if event == "claude-session-start":
+            payload_out["additional_context"] = text
+        return json.dumps(payload_out)
 
     if event == "claude-user-prompt":
         cwd = payload.get("cwd")

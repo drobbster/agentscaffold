@@ -111,7 +111,7 @@ def _auto_orient_handler(**kwargs: Any) -> None:
         from agentscaffold.cli import app  # noqa: PLC0415
 
         runner = CliRunner()
-        runner.invoke(app, ["orient"])
+        runner.invoke(app, ["graph", "orient"])
     except Exception:
         logger.debug("Auto-orient hook failed (non-fatal)")
 

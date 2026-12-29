@@ -125,8 +125,9 @@ def test_generated_mixed_editor_hooks_are_json_safe_and_stable(
     start = [entry["hooks"][0]["command"] for entry in settings["hooks"]["SessionStart"]]
     assert post.count(f"./{INDEX_HOOK_REL_PATH}") == 1
     assert "scaffold index --incremental" not in post
-    assert start == ["scaffold orient"]
+    assert start == ["./.cursor/hooks/scaffold-session.sh"]
     skills_cmd = next(command for command in post if command != f"./{INDEX_HOOK_REL_PATH}")
+    session_cmd = start[0]
 
     cursor_payload = {"file_path": str(project / "src" / "app.py")}
     claude_payload = {
@@ -137,10 +138,34 @@ def test_generated_mixed_editor_hooks_are_json_safe_and_stable(
     cursor_result = _run_hook(shim, cursor_payload, cwd=project, env=env)
     claude_result = _run_hook(shim, claude_payload, cwd=project, env=env)
     skills_result = _run_hook(skills_cmd, claude_payload, cwd=project, env=env)
+    session_claude = _run_hook(
+        session_cmd, {"cwd": str(project), "hook_event_name": "SessionStart"}, cwd=project, env=env
+    )
+    session_cursor = _run_hook(
+        session_cmd,
+        {
+            "session_id": "smoke-session",
+            "hook_event_name": "sessionStart",
+            "workspace_roots": [str(project)],
+        },
+        cwd=project,
+        env=env,
+    )
 
+    for result in (
+        cursor_result,
+        claude_result,
+        skills_result,
+        session_claude,
+        session_cursor,
+    ):
+        json.loads(result.stdout)
+        assert result.returncode == 0
     for result in (cursor_result, claude_result, skills_result):
         assert result.stdout.strip() == "{}"
-        json.loads(result.stdout)
+    for result in (session_claude, session_cursor):
+        payload = json.loads(result.stdout)
+        assert isinstance(payload, dict)
     assert skills_result.returncode == 0
 
     state_dir, _ = project_state(project)

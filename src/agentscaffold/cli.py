@@ -91,6 +91,12 @@ app.add_typer(inventory_app, name="inventory")
 app.add_typer(benchmark_app, name="benchmark")
 
 
+@app.command("orient")
+def orient() -> None:
+    """Alias for ``scaffold graph orient`` for leftover SessionStart commands."""
+    graph_orient()
+
+
 # ---------------------------------------------------------------------------
 # Top-level commands
 # ---------------------------------------------------------------------------

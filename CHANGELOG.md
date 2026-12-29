@@ -10,6 +10,13 @@ Python APIs are not covered.
 
 ## [Unreleased]
 
+### Fixed
+- Generated SessionStart hooks now run `./.cursor/hooks/scaffold-session.sh`
+  instead of `scaffold orient`. Cursor loads Claude project SessionStart
+  hooks and requires JSON stdout. The adapter returns Claude
+  `additionalContext` and Cursor `additional_context`. `scaffold orient` is
+  also available as an alias for `scaffold graph orient`.
+
 ## [1.0.0] - 2026-12-28
 
 **Upgrade action.** Restart the MCP server after upgrading. Run

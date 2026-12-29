@@ -36,6 +36,8 @@ from agentscaffold.hooks.generators.windsurf import (
     write_windsurf_hooks,
 )
 
+_SESSION_ADAPTER = "./.cursor/hooks/scaffold-session.sh"
+
 # ---------------------------------------------------------------------------
 # B.2: Claude Code hook generator
 # ---------------------------------------------------------------------------
@@ -60,6 +62,7 @@ def test_generate_claude_code_hooks_builtins_orient() -> None:
     cfg = EnforcementConfig(freshness_trigger=False, auto_orient=True)
     result = generate_claude_code_hooks(cfg, include_builtins=True)
     assert "SessionStart" in result["hooks"]
+    assert result["hooks"]["SessionStart"][0]["hooks"][0]["command"] == _SESSION_ADAPTER
 
 
 def test_generate_claude_code_hooks_user_rule() -> None:
@@ -794,7 +797,7 @@ def test_generate_collapses_duplicate_index_and_orient_rules() -> None:
         (_DEFAULT_EDIT_MATCHER, _INDEX_SHIM),
         (_DEFAULT_EDIT_MATCHER, _SKILLS_ADAPTER),
     ]
-    assert start == [("", _ORIENT)]
+    assert start == [("", _SESSION_ADAPTER)]
     assert _RAW_INDEX not in [command for _, command in post]
     assert _SKILLS_COMMAND not in [command for _, command in post]
 
@@ -808,7 +811,7 @@ def test_generate_keeps_raw_index_when_builtins_are_off() -> None:
     assert (_DEFAULT_EDIT_MATCHER, _RAW_INDEX) in post
     assert (_DEFAULT_EDIT_MATCHER, _SKILLS_ADAPTER) in post
     assert _INDEX_SHIM not in [command for _, command in post]
-    assert _commands(payload, "SessionStart") == [("", _ORIENT)]
+    assert _commands(payload, "SessionStart") == [("", _SESSION_ADAPTER)]
 
 
 def test_generate_does_not_drop_explicit_index_when_freshness_builtin_is_off() -> None:
@@ -894,9 +897,9 @@ def test_generate_preserves_custom_commands_and_order() -> None:
     assert post[2] == (_DEFAULT_EDIT_MATCHER, _INDEX_SHIM)
 
 
-def test_generate_session_start_keeps_native_orient_command() -> None:
+def test_generate_session_start_rewrites_orient_to_json_adapter() -> None:
     payload = generate_claude_code_hooks(_field_report_config(), include_builtins=True)
-    assert _commands(payload, "SessionStart") == [("", _ORIENT)]
+    assert _commands(payload, "SessionStart") == [("", _SESSION_ADAPTER)]
 
 
 def test_write_claude_code_hooks_is_stable_across_regeneration(tmp_path: Path) -> None:
@@ -906,18 +909,25 @@ def test_write_claude_code_hooks_is_stable_across_regeneration(tmp_path: Path) -
         "settings": first.read_text(),
         "index": (tmp_path / INDEX_HOOK_REL_PATH).read_text(),
         "skills": (tmp_path / ".cursor" / "hooks" / "scaffold-skills.sh").read_text(),
+        "session": (tmp_path / ".cursor" / "hooks" / "scaffold-session.sh").read_text(),
     }
     second = write_claude_code_hooks(cfg, tmp_path)
     assert second.read_text() == snapshot["settings"]
     assert (tmp_path / INDEX_HOOK_REL_PATH).read_text() == snapshot["index"]
     skills_path = tmp_path / ".cursor" / "hooks" / "scaffold-skills.sh"
+    session_path = tmp_path / ".cursor" / "hooks" / "scaffold-session.sh"
     assert skills_path.read_text() == snapshot["skills"]
+    assert session_path.read_text() == snapshot["session"]
     data = json.loads(second.read_text())
     post = [entry["hooks"][0]["command"] for entry in data["hooks"]["PostToolUse"]]
+    start = [entry["hooks"][0]["command"] for entry in data["hooks"]["SessionStart"]]
     assert post.count(_INDEX_SHIM) == 1
     assert post.count(_SKILLS_ADAPTER) == 1
+    assert start == [_SESSION_ADAPTER]
     assert _RAW_INDEX not in post
     assert skills_path.stat().st_mode & 0o111
+    assert session_path.stat().st_mode & 0o111
+    assert "claude-session-start --scope project" in session_path.read_text()
 
 
 def _write_fake_scaffold(bindir: Path, *, stdout: str, stderr: str, exit_code: int) -> Path:

@@ -413,3 +413,19 @@ def test_install_notes_overlapping_project_claude_hooks(
     report = _install(loc, clients=["claude"])
 
     assert any("both sets" in note for note in report.notes)
+
+
+def test_install_notes_overlapping_generated_session_adapter(
+    loc: Locations, projects: dict[str, Path]
+) -> None:
+    settings = projects["alpha"] / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(
+        '{"hooks": {"SessionStart": [{"hooks": [{"command": '
+        '"./.cursor/hooks/scaffold-session.sh"}]}]}}\n',
+        encoding="utf-8",
+    )
+
+    report = _install(loc, clients=["claude"])
+
+    assert any("both sets" in note for note in report.notes)
