@@ -56,3 +56,14 @@ def test_graph_impact_fails_closed_without_graph(cli_runner, monkeypatch) -> Non
 
     assert result.exit_code == 1
     assert "No knowledge graph found" in result.output
+
+
+def test_top_level_orient_alias_matches_graph_orient(cli_runner, monkeypatch) -> None:
+    monkeypatch.setattr("agentscaffold.graph.graph_available", lambda _config: False)
+    alias = cli_runner.invoke(app, ["orient"])
+    nested = cli_runner.invoke(app, ["graph", "orient"])
+
+    assert alias.exit_code == nested.exit_code == 1
+    assert "No such command" not in alias.output
+    assert "No knowledge graph found" in alias.output
+    assert "No knowledge graph found" in nested.output

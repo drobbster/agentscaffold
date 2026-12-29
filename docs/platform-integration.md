@@ -257,7 +257,7 @@ The `--if-standards-changed` flag uses a timestamp marker (`.scaffold/.skills_ge
 
 `scaffold agents hooks` and `scaffold agents generate-all` rewrite that exact command to the generator-owned adapter `./.cursor/hooks/scaffold-skills.sh` only on the default `PostToolUse` edit matcher. The adapter drains editor stdin, sends CLI output to stderr, writes `{}` on stdout, and preserves the command status except that advisory exit 2 becomes 1. Flags, pipelines, other matchers, `PreToolUse` rules, and other executables are left unchanged. A custom script already stored at the adapter path is not overwritten unless generation rewrote the skills command.
 
-On the default edit matcher, an explicit `scaffold index --incremental` rule is replaced by `./.cursor/hooks/scaffold-index.sh` when the freshness built-in is on, so Cursor and Claude Code share one routed index. Duplicate `scaffold orient` SessionStart entries collapse to one. With built-ins off, an explicit raw index command is kept. SessionStart still runs `scaffold orient` and keeps Claude Code's native startup text.
+On the default edit matcher, an explicit `scaffold index --incremental` rule is replaced by `./.cursor/hooks/scaffold-index.sh` when the freshness built-in is on, so Cursor and Claude Code share one routed index. Duplicate `scaffold orient` SessionStart entries collapse to one. With built-ins off, an explicit raw index command is kept. Exact SessionStart `scaffold orient` is rewritten to `./.cursor/hooks/scaffold-session.sh`, which returns one JSON object: Claude Code reads `hookSpecificOutput.additionalContext`, and Cursor reads `additional_context`.
 
 ### Adding a New Skill
 
