@@ -10,6 +10,12 @@ Python APIs are not covered.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-29
+
+**Upgrade action.** Restart the MCP server after upgrading. Run
+`scaffold agents hooks` in each project so generated SessionStart hooks use
+`./.cursor/hooks/scaffold-session.sh`. No graph rebuild is required.
+
 ### Fixed
 - Generated SessionStart hooks now run `./.cursor/hooks/scaffold-session.sh`
   instead of `scaffold orient`. Cursor loads Claude project SessionStart
