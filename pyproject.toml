@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentscaffold"
-version = "0.15.0"
+version = "1.0.0"
 description = "Structured AI-assisted development framework with plan lifecycle, review gates, and continuous improvement."
 readme = "README.md"
 license = "MIT"
@@ -23,7 +23,7 @@ keywords = [
     "llm",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",

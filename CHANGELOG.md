@@ -3,10 +3,33 @@
 All notable changes to AgentScaffold are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to semantic versioning (pre-1.0: minor versions may
-introduce additive features and small behavior changes).
+and this project adheres to [Semantic Versioning](https://semver.org/). From
+1.0.0, documented CLI commands, MCP tools, and configuration are covered by the
+[stability commitment](docs/stability.md). Experimental features and internal
+Python APIs are not covered.
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-28
+
+**Upgrade action.** Restart the MCP server after upgrading. Run
+`scaffold agents hooks` in each project (or `scaffold upgrade`) so generated
+edit hooks use the mixed-editor adapters. No graph rebuild is required.
+
+This release does not change documented CLI, MCP, or configuration APIs.
+
+### Added
+- Production/Stable release. PyPI development status is Production/Stable.
+- [Stability commitment](docs/stability.md): documented `scaffold` CLI
+  commands, documented MCP tools, and documented `scaffold.yaml`
+  configuration stay compatible across 1.x. Experimental features and
+  internal Python APIs are excluded.
+
+### Fixed
+- Mixed-editor edit hooks stay JSON-safe. Cursor `PostToolUse` skills
+  generation drains stdin, writes `{}` on stdout, and maps advisory exit 2
+  to 1. Duplicate index work is skipped when Cursor and Claude Code share
+  a routed index hook.
 
 ## [0.15.0] - 2026-11-11
 
