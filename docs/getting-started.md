@@ -4,7 +4,9 @@ This guide walks you through installing AgentScaffold, upgrading an existing ins
 
 ## 1. Installation
 
-Install from PyPI. The base package and optional extras cover different capabilities:
+Install from PyPI. AgentScaffold 1.0 is Production/Stable; see the
+[stability commitment](stability.md) for the covered CLI, MCP, and
+configuration surfaces. The base package and optional extras cover different capabilities:
 
 | Install command | What you get |
 |----------------|-------------|

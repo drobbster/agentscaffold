@@ -16,7 +16,7 @@ resolution-markers = [
 
 [[package]]
 name = "agentscaffold"
-version = "0.15.0"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "graspologic" },

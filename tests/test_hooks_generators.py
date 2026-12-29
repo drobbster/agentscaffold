@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -743,3 +745,362 @@ def test_domain_manifest_trading_has_patterns() -> None:
     manifest = DomainManifest(**data)
     assert manifest.has_file_patterns
     assert any("risk" in p for p in manifest.file_patterns)
+
+
+# ---------------------------------------------------------------------------
+# Mixed-editor generation: JSON-safe commands and duplicate collapse
+# ---------------------------------------------------------------------------
+
+_DEFAULT_EDIT_MATCHER = "Edit|Write|NotebookEdit"
+_INDEX_SHIM = f"./{INDEX_HOOK_REL_PATH}"
+_SKILLS_ADAPTER = "./.cursor/hooks/scaffold-skills.sh"
+_RAW_INDEX = "scaffold index --incremental"
+_SKILLS_COMMAND = "scaffold agents skills --if-standards-changed"
+_ORIENT = "scaffold orient"
+
+
+def _commands(payload: dict[str, Any], event: str) -> list[tuple[str, str]]:
+    entries = payload["hooks"].get(event, [])
+    return [(entry["matcher"], entry["hooks"][0]["command"]) for entry in entries]
+
+
+def _field_report_config(**overrides: Any) -> EnforcementConfig:
+    values: dict[str, Any] = {
+        "freshness_trigger": True,
+        "auto_orient": True,
+        "rules": [
+            HookRuleConfig(event=HookEvent.SESSION_START, command=_ORIENT),
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command=_RAW_INDEX,
+            ),
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command=_SKILLS_COMMAND,
+            ),
+        ],
+    }
+    values.update(overrides)
+    return EnforcementConfig(**values)
+
+
+def test_generate_collapses_duplicate_index_and_orient_rules() -> None:
+    payload = generate_claude_code_hooks(_field_report_config(), include_builtins=True)
+    post = _commands(payload, "PostToolUse")
+    start = _commands(payload, "SessionStart")
+    assert post == [
+        (_DEFAULT_EDIT_MATCHER, _INDEX_SHIM),
+        (_DEFAULT_EDIT_MATCHER, _SKILLS_ADAPTER),
+    ]
+    assert start == [("", _ORIENT)]
+    assert _RAW_INDEX not in [command for _, command in post]
+    assert _SKILLS_COMMAND not in [command for _, command in post]
+
+
+def test_generate_keeps_raw_index_when_builtins_are_off() -> None:
+    payload = generate_claude_code_hooks(
+        _field_report_config(freshness_trigger=False, auto_orient=False),
+        include_builtins=False,
+    )
+    post = _commands(payload, "PostToolUse")
+    assert (_DEFAULT_EDIT_MATCHER, _RAW_INDEX) in post
+    assert (_DEFAULT_EDIT_MATCHER, _SKILLS_ADAPTER) in post
+    assert _INDEX_SHIM not in [command for _, command in post]
+    assert _commands(payload, "SessionStart") == [("", _ORIENT)]
+
+
+def test_generate_does_not_drop_explicit_index_when_freshness_builtin_is_off() -> None:
+    payload = generate_claude_code_hooks(
+        _field_report_config(freshness_trigger=False, auto_orient=True),
+        include_builtins=True,
+    )
+    post = [command for _, command in _commands(payload, "PostToolUse")]
+    assert _RAW_INDEX in post
+    assert _INDEX_SHIM not in post
+
+
+def test_generate_does_not_infer_equivalence_for_flags_pipelines_or_matchers() -> None:
+    cfg = EnforcementConfig(
+        freshness_trigger=True,
+        auto_orient=False,
+        rules=[
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command="scaffold index --incremental --embeddings",
+            ),
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command="scaffold index --incremental | cat",
+            ),
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher="Edit",
+                command=_RAW_INDEX,
+            ),
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command="/usr/bin/scaffold index --incremental",
+            ),
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command="scaffold agents skills --if-standards-changed --force",
+            ),
+        ],
+    )
+    payload = generate_claude_code_hooks(cfg, include_builtins=True)
+    post = _commands(payload, "PostToolUse")
+    commands = [command for _, command in post]
+    assert "scaffold index --incremental --embeddings" in commands
+    assert "scaffold index --incremental | cat" in commands
+    assert ("Edit", _RAW_INDEX) in post
+    assert "/usr/bin/scaffold index --incremental" in commands
+    assert "scaffold agents skills --if-standards-changed --force" in commands
+    assert (_DEFAULT_EDIT_MATCHER, _INDEX_SHIM) in post
+
+
+def test_generate_preserves_custom_commands_and_order() -> None:
+    cfg = EnforcementConfig(
+        freshness_trigger=True,
+        auto_orient=True,
+        rules=[
+            HookRuleConfig(
+                event=HookEvent.PRE_TOOL_USE,
+                matcher="Edit|Write",
+                command="scaffold validate --pre-edit",
+            ),
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command=_SKILLS_COMMAND,
+            ),
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher="Bash",
+                command="echo custom",
+            ),
+        ],
+    )
+    payload = generate_claude_code_hooks(cfg, include_builtins=True)
+    assert _commands(payload, "PreToolUse") == [("Edit|Write", "scaffold validate --pre-edit")]
+    post = _commands(payload, "PostToolUse")
+    assert post[0] == (_DEFAULT_EDIT_MATCHER, _SKILLS_ADAPTER)
+    assert post[1] == ("Bash", "echo custom")
+    assert post[2] == (_DEFAULT_EDIT_MATCHER, _INDEX_SHIM)
+
+
+def test_generate_session_start_keeps_native_orient_command() -> None:
+    payload = generate_claude_code_hooks(_field_report_config(), include_builtins=True)
+    assert _commands(payload, "SessionStart") == [("", _ORIENT)]
+
+
+def test_write_claude_code_hooks_is_stable_across_regeneration(tmp_path: Path) -> None:
+    cfg = _field_report_config()
+    first = write_claude_code_hooks(cfg, tmp_path)
+    snapshot = {
+        "settings": first.read_text(),
+        "index": (tmp_path / INDEX_HOOK_REL_PATH).read_text(),
+        "skills": (tmp_path / ".cursor" / "hooks" / "scaffold-skills.sh").read_text(),
+    }
+    second = write_claude_code_hooks(cfg, tmp_path)
+    assert second.read_text() == snapshot["settings"]
+    assert (tmp_path / INDEX_HOOK_REL_PATH).read_text() == snapshot["index"]
+    skills_path = tmp_path / ".cursor" / "hooks" / "scaffold-skills.sh"
+    assert skills_path.read_text() == snapshot["skills"]
+    data = json.loads(second.read_text())
+    post = [entry["hooks"][0]["command"] for entry in data["hooks"]["PostToolUse"]]
+    assert post.count(_INDEX_SHIM) == 1
+    assert post.count(_SKILLS_ADAPTER) == 1
+    assert _RAW_INDEX not in post
+    assert skills_path.stat().st_mode & 0o111
+
+
+def _write_fake_scaffold(bindir: Path, *, stdout: str, stderr: str, exit_code: int) -> Path:
+    bindir.mkdir(parents=True, exist_ok=True)
+    script = bindir / "scaffold"
+    script.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s' {json.dumps(stdout)}\n"
+        f"printf '%s' {json.dumps(stderr)} >&2\n"
+        f"exit {exit_code}\n"
+    )
+    script.chmod(0o755)
+    return script
+
+
+def _run_skills_adapter(
+    script: Path,
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    stdin: str = '{"tool_input":{"file_path":"src/main.py"}}',
+) -> Any:
+    return subprocess.run(
+        [str(script)],
+        input=stdin,
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "cli_exit", "expected_exit"),
+    [
+        ("", "", 0, 0),
+        ("wrote skills\n", "note\n", 0, 0),
+        ("", "boom\n", 1, 1),
+        ("advisory\n", "warn\n", 2, 1),
+    ],
+)
+def test_skills_adapter_emits_json_and_preserves_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stdout: str,
+    stderr: str,
+    cli_exit: int,
+    expected_exit: int,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+    (tmp_path / "xdg-state").mkdir()
+    bindir = tmp_path / "bin with spaces"
+    fake = _write_fake_scaffold(bindir, stdout=stdout, stderr=stderr, exit_code=cli_exit)
+    monkeypatch.setattr(
+        "agentscaffold.hooks.generators.cursor.resolve_scaffold_bin",
+        lambda: str(fake),
+    )
+    monkeypatch.setattr(
+        "agentscaffold.hooks.generators.claude_code.resolve_scaffold_bin",
+        lambda: str(fake),
+        raising=False,
+    )
+    write_claude_code_hooks(_field_report_config(), tmp_path)
+    script = tmp_path / ".cursor" / "hooks" / "scaffold-skills.sh"
+    env = {
+        **os.environ,
+        "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
+        "HOME": str(home),
+    }
+    result = _run_skills_adapter(script, cwd=tmp_path, env=env)
+    assert result.stdout == "{}\n"
+    json.loads(result.stdout)
+    if stdout:
+        assert stdout.strip() in result.stderr
+    if stderr:
+        assert stderr.strip() in result.stderr
+    assert result.returncode == expected_exit
+    if stdout:
+        assert stdout not in result.stdout
+
+
+def test_skills_adapter_missing_binary_fails_with_json_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    missing = tmp_path / "missing bin" / "scaffold"
+    monkeypatch.setattr(
+        "agentscaffold.hooks.generators.cursor.resolve_scaffold_bin",
+        lambda: str(missing),
+    )
+    monkeypatch.setattr(
+        "agentscaffold.hooks.generators.claude_code.resolve_scaffold_bin",
+        lambda: str(missing),
+        raising=False,
+    )
+    write_claude_code_hooks(_field_report_config(), tmp_path)
+    script = tmp_path / ".cursor" / "hooks" / "scaffold-skills.sh"
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home)}
+    result = _run_skills_adapter(script, cwd=tmp_path, env=env)
+    assert result.stdout == "{}\n"
+    assert result.returncode != 0
+
+
+def test_skills_adapter_does_not_change_policy_exit_two(tmp_path: Path) -> None:
+    cfg = EnforcementConfig(
+        freshness_trigger=False,
+        auto_orient=False,
+        rules=[
+            HookRuleConfig(
+                event=HookEvent.PRE_TOOL_USE,
+                matcher="Edit|Write",
+                command="scaffold validate --pre-edit",
+            )
+        ],
+    )
+    payload = generate_claude_code_hooks(cfg, include_builtins=False)
+    assert _commands(payload, "PreToolUse") == [("Edit|Write", "scaffold validate --pre-edit")]
+
+
+def test_skills_wrap_only_on_default_post_tool_use_matcher() -> None:
+    cfg = EnforcementConfig(
+        freshness_trigger=False,
+        auto_orient=False,
+        rules=[
+            HookRuleConfig(
+                event=HookEvent.PRE_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command=_SKILLS_COMMAND,
+            ),
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher="Edit",
+                command=_SKILLS_COMMAND,
+            ),
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command=_SKILLS_COMMAND,
+            ),
+        ],
+    )
+    payload = generate_claude_code_hooks(cfg, include_builtins=False)
+    assert _commands(payload, "PreToolUse") == [(_DEFAULT_EDIT_MATCHER, _SKILLS_COMMAND)]
+    post = _commands(payload, "PostToolUse")
+    assert ("Edit", _SKILLS_COMMAND) in post
+    assert (_DEFAULT_EDIT_MATCHER, _SKILLS_ADAPTER) in post
+    assert (_DEFAULT_EDIT_MATCHER, _SKILLS_COMMAND) not in post
+
+
+def test_write_does_not_overwrite_custom_script_at_adapter_path(tmp_path: Path) -> None:
+    custom = tmp_path / ".cursor" / "hooks" / "scaffold-skills.sh"
+    custom.parent.mkdir(parents=True)
+    custom.write_text("#!/bin/sh\necho custom-skills\n")
+    cfg = EnforcementConfig(
+        freshness_trigger=False,
+        auto_orient=False,
+        rules=[
+            HookRuleConfig(
+                event=HookEvent.POST_TOOL_USE,
+                matcher=_DEFAULT_EDIT_MATCHER,
+                command=_SKILLS_ADAPTER,
+            )
+        ],
+    )
+    write_claude_code_hooks(cfg, tmp_path)
+    assert custom.read_text() == "#!/bin/sh\necho custom-skills\n"
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    assert data["hooks"]["PostToolUse"][0]["hooks"][0]["command"] == _SKILLS_ADAPTER
+
+
+def test_write_preserves_unrelated_settings_keys(tmp_path: Path) -> None:
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"model": "custom-model", "permissions": {"allow": ["Read"]}}))
+    write_claude_code_hooks(_field_report_config(), tmp_path)
+    data = json.loads(settings.read_text())
+    assert data["model"] == "custom-model"
+    assert data["permissions"] == {"allow": ["Read"]}
+    assert "hooks" in data

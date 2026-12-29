@@ -618,7 +618,9 @@ scaffold graph verify
 
 ## Benchmarking
 
-Requires the `benchmark` extra: `pip install "agentscaffold[benchmark]"`.
+Experimental opt-in evaluation surface. Not covered by the
+[stability commitment](stability.md). Requires the `benchmark` extra:
+`pip install "agentscaffold[benchmark]"`.
 
 | Command | Does |
 |---|---|

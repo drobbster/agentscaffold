@@ -255,6 +255,10 @@ enforcement:
 
 The `--if-standards-changed` flag uses a timestamp marker (`.scaffold/.skills_generated`) to skip regeneration when no standards have been modified, keeping the hook fast (~100ms no-op).
 
+`scaffold agents hooks` and `scaffold agents generate-all` rewrite that exact command to the generator-owned adapter `./.cursor/hooks/scaffold-skills.sh` only on the default `PostToolUse` edit matcher. The adapter drains editor stdin, sends CLI output to stderr, writes `{}` on stdout, and preserves the command status except that advisory exit 2 becomes 1. Flags, pipelines, other matchers, `PreToolUse` rules, and other executables are left unchanged. A custom script already stored at the adapter path is not overwritten unless generation rewrote the skills command.
+
+On the default edit matcher, an explicit `scaffold index --incremental` rule is replaced by `./.cursor/hooks/scaffold-index.sh` when the freshness built-in is on, so Cursor and Claude Code share one routed index. Duplicate `scaffold orient` SessionStart entries collapse to one. With built-ins off, an explicit raw index command is kept. SessionStart still runs `scaffold orient` and keeps Claude Code's native startup text.
+
 ### Adding a New Skill
 
 1. Create a markdown file in `docs/ai/standards/` (e.g., `security.md`).
@@ -699,7 +703,7 @@ You call these when you want them. Nothing runs automatically.
 
 ### What you lose
 
-- Auto-indexing after edits (run `scaffold index --incremental` manually when you want a fresh graph)
+- Auto-indexing after edits (run `scaffold index --incremental` manually when you want a fresh graph). Generated project edit hooks route through `./.cursor/hooks/scaffold-index.sh` rather than a raw index command.
 - Pre-edit validation (run `scaffold validate` manually when you want checks)
 - Session orientation on startup (call `scaffold_orient` yourself)
 - `scaffold_begin_plan` / `scaffold_complete_plan` lifecycle enforcement (use individual tools directly)
