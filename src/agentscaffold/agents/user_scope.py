@@ -446,7 +446,12 @@ def _is_project_claude_hook(command: str) -> bool:
     if is_agentscaffold_hook_command(command):
         return True
     text = command.strip()
-    return text == "scaffold orient" or "scaffold-index.sh" in text
+    return (
+        text == "scaffold orient"
+        or "scaffold-index.sh" in text
+        or "scaffold-session.sh" in text
+        or "scaffold-skills.sh" in text
+    )
 
 
 def _sync_claude_permission_rules(

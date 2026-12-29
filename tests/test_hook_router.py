@@ -256,7 +256,32 @@ def test_claude_session_start_adds_pointer_context(
     assert text.startswith("AgentScaffold MCP tools")
     assert "project: alpha" in text
     assert len(text) <= 9000
-    assert _run("claude-session-start", {"cwd": str(tmp_path / "nowhere")}) == ""
+    assert out["additional_context"] == text
+    assert _single_json(_run("claude-session-start", {"cwd": str(tmp_path / "nowhere")})) == {}
+
+
+def test_cursor_session_start_uses_workspace_roots(
+    tmp_path: Path, isolate_agentscaffold_home: Path
+) -> None:
+    alpha = _project(tmp_path / "alpha")
+    register_workspace(alpha, name="alpha")
+    context = tmp_path / "alpha.md"
+    context.write_text("# AgentScaffold project: alpha\n")
+    _write_manifest(isolate_agentscaffold_home, {"claude_context": {"alpha": str(context)}})
+
+    out = _single_json(
+        _run(
+            "claude-session-start",
+            {
+                "session_id": "cursor-session",
+                "hook_event_name": "sessionStart",
+                "workspace_roots": [str(alpha)],
+            },
+        )
+    )
+    text = out["hookSpecificOutput"]["additionalContext"]
+    assert "project: alpha" in text
+    assert out["additional_context"] == text
 
 
 def test_session_text_drops_the_body_when_claude_md_already_has_it(
